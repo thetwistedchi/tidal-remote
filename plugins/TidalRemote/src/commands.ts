@@ -121,6 +121,43 @@ export const snapshot = async () => {
 };
 // #endregion
 
+// #region Lyrics
+/** Parses LRC ("[mm:ss.xx] text", several stamps per line allowed) into time-sorted lines */
+const parseLrc = (lrc?: string | null): { t: number; text: string }[] => {
+	if (!lrc) return [];
+	const out: { t: number; text: string }[] = [];
+	for (const raw of lrc.split(/\r?\n/)) {
+		const stamps = [...raw.matchAll(/\[(\d+):(\d+(?:[.:]\d+)?)\]/g)];
+		if (!stamps.length) continue;
+		const text = raw.replace(/\[[^\]]*\]/g, "").trim();
+		for (const m of stamps) out.push({ t: Number(m[1]) * 60 + Number(m[2].replace(":", ".")), text });
+	}
+	return out.sort((a, b) => a.t - b.t);
+};
+// #endregion
+
+// #region Volume slider
+/**
+ * TIDAL's volume slider keeps its own position and doesn't follow store changes made outside of it.
+ * Move the slider like a user would, so its position matches the new volume.
+ */
+const setNativeValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+const syncVolumeSlider = (volume: number) => {
+	const sliders = document.querySelectorAll<HTMLInputElement>(
+		'#footerPlayer input[type="range"].nativeRange, #footerPlayer [class*="_nativeRangeContainer_"] input[type="range"], input[type="range"][aria-label*="olume" i]',
+	);
+	for (const el of new Set(sliders)) {
+		const min = Number(el.min || 0);
+		const max = Number(el.max || 100);
+		const v = min + (volume / 100) * (max - min);
+		if (Number(el.value) === v) continue;
+		setNativeValue?.call(el, String(v));
+		el.dispatchEvent(new Event("input", { bubbles: true }));
+		el.dispatchEvent(new Event("change", { bubbles: true }));
+	}
+};
+// #endregion
+
 // #region Commands
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 
@@ -141,6 +178,13 @@ export const commands: Record<string, (args: any) => unknown> = {
 	// Favorites
 	favorite: ({ id, on }: { id: string; on: boolean }) => setFavorite(String(id), !!on),
 
+	// Lyrics
+	lyrics: async ({ id }: { id: string }) => {
+		const l = await TidalApi.lyrics(id as redux.ItemId).catch(() => undefined);
+		if (!l || (!l.subtitles && !l.lyrics)) return { id: String(id), lines: [], plain: null };
+		return { id: String(id), lines: parseLrc(l.subtitles), plain: l.lyrics || null, rtl: !!l.isRightToLeft, provider: l.lyricsProvider || undefined };
+	},
+
 	// Transport
 	play: () => PlayState.play(),
 	pause: () => PlayState.pause(),
@@ -152,7 +196,11 @@ export const commands: Record<string, (args: any) => unknown> = {
 		else PlayState.previous();
 	},
 	seek: ({ seconds }: { seconds: number }) => PlayState.seek(Math.max(0, Number(seconds) || 0)),
-	volume: ({ value }: { value: number }) => redux.actions["playbackControls/SET_VOLUME"]({ volume: clamp(Math.round(Number(value)), 0, 100) }),
+	volume: ({ value }: { value: number }) => {
+		const volume = clamp(Math.round(Number(value)), 0, 100);
+		redux.actions["playbackControls/SET_VOLUME"]({ volume });
+		syncVolumeSlider(volume);
+	},
 	shuffle: ({ on }: { on: boolean }) => (on ? PlayState.setShuffle(true, true) : PlayState.setShuffle(false, true)),
 	repeat: ({ mode }: { mode: number }) => PlayState.setRepeatMode(clamp(Number(mode), 0, 2) as redux.RepeatMode),
 

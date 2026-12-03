@@ -111,6 +111,20 @@ nav button{flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;
 nav button.on{color:var(--text)}
 nav svg{width:24px;height:24px;fill:currentColor}
 
+/* Lyrics */
+#view-lyrics{position:relative;padding:0;overflow:hidden}
+#lyBg{position:absolute;inset:-40px;background:var(--bg) center/cover;filter:blur(40px) brightness(.28) saturate(1.3);transform:scale(1.1);z-index:0}
+#lyScroll{position:relative;z-index:1;height:100%;overflow-y:auto;overscroll-behavior:contain;padding:35vh 22px 45vh;scroll-behavior:smooth}
+#lyScroll.rtl{direction:rtl}
+.ly{display:block;width:100%;text-align:left;font-size:clamp(22px,6.4vw,32px);font-weight:700;line-height:1.3;color:#ffffff59;padding:9px 0;transition:color .25s,transform .25s;transform-origin:left center}
+#lyScroll.rtl .ly{text-align:right;transform-origin:right center}
+.ly.past{color:#ffffff8c}
+.ly.now{color:#fff;transform:scale(1.03)}
+.ly.gap{font-size:22px;letter-spacing:.3em}
+.lyPlain{white-space:pre-wrap;font-size:20px;line-height:1.6;color:#fffd}
+.lyNote{color:var(--dim);font-size:13px;text-align:center;margin-top:28px}
+#lyResume{position:absolute;z-index:2;left:50%;bottom:18px;transform:translateX(-50%);background:var(--text);color:var(--bg);font-weight:700;border-radius:999px;padding:9px 18px;font-size:14px}
+
 /* Sheet + toast */
 #sheetBg{position:fixed;inset:0;background:#0009;z-index:10}
 #sheet{position:fixed;left:0;right:0;bottom:0;background:var(--panel);border-radius:18px 18px 0 0;padding:10px 10px calc(14px + env(safe-area-inset-bottom));z-index:11}
@@ -165,6 +179,7 @@ nav svg{width:24px;height:24px;fill:currentColor}
 	<div class="searchbar"><input id="q" type="search" placeholder="Artists, albums, tracks, playlists" autocomplete="off" enterkeyhint="search"></div>
 	<div id="results"></div>
 </main>
+<main id="view-lyrics" class="hidden"><div id="lyBg"></div><div id="lyScroll"></div><button id="lyResume" class="hidden">Back to current line</button></main>
 <main id="view-library" class="hidden"></main>
 <main id="view-detail" class="hidden"></main>
 
@@ -178,6 +193,7 @@ nav svg{width:24px;height:24px;fill:currentColor}
 
 <nav>
 	<button data-tab="np" class="on"><svg viewBox="0 0 24 24"><path d="M12 3v10.6A4 4 0 1 0 14 17V7h4V3h-6z"/></svg>Playing</button>
+	<button data-tab="lyrics"><svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg>Lyrics</button>
 	<button data-tab="queue"><svg viewBox="0 0 24 24"><path d="M3 6h12v2H3zm0 5h12v2H3zm0 5h8v2H3zm14-5v7.2A3 3 0 1 0 19 21v-8h3v-2h-5z"/></svg>Queue</button>
 	<button data-tab="search"><svg viewBox="0 0 24 24"><path d="M15.5 14h-.8l-.3-.3A6.5 6.5 0 1 0 14 15.5l.3.3v.8l5 5 1.5-1.5-5-5zm-6 0a4.5 4.5 0 1 1 0-9 4.5 4.5 0 0 1 0 9z"/></svg>Search</button>
 	<button data-tab="library"><svg viewBox="0 0 24 24"><path d="M4 6H2v14a2 2 0 0 0 2 2h14v-2H4V6zm16-4H8a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zm-1 9h-4v4h-2v-4H9V9h4V5h2v4h4v2z"/></svg>Library</button>
@@ -279,6 +295,7 @@ const connect = () => {
 		const trackChanged = s.track?.id !== state?.track?.id;
 		state = s; receivedAt = Date.now(); render();
 		if (trackChanged && currentTab === "queue") loadQueue();
+		if (trackChanged && currentTab === "lyrics") loadLyrics();
 	};
 	es.onerror = async () => {
 		$("banner").textContent = "Connection lost, retrying…"; $("banner").classList.remove("hidden");
@@ -331,7 +348,7 @@ vol.addEventListener("change", () => { clearTimeout(volTimer); run("volume", { v
 
 // #region Tabs + views
 let currentTab = "np", detailStack = [];
-const views = ["np", "queue", "search", "library", "detail"];
+const views = ["np", "lyrics", "queue", "search", "library", "detail"];
 const show = (name) => { for (const v of views) $(`view-${v}`).classList.toggle("hidden", v !== name); updateMini(name); };
 const updateMini = (name = visibleView()) => { const on = name !== "np" && !!state?.track; $("mini").classList.toggle("hidden", !on); $("miniBar").classList.toggle("hidden", !on); };
 const visibleView = () => views.find((v) => !$(`view-${v}`).classList.contains("hidden"));
@@ -342,6 +359,7 @@ document.querySelectorAll("nav button").forEach((b) => b.onclick = () => {
 	document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("on", x === b));
 	show(tab);
 	if (tab === "queue") loadQueue();
+	if (tab === "lyrics") loadLyrics();
 	if (tab === "library") loadLibrary();
 	if (tab === "search") setTimeout(() => $("q").focus(), 50);
 });
@@ -412,6 +430,62 @@ const loadQueue = async () => {
 	el.querySelector(".current")?.scrollIntoView({ block: "center" });
 };
 const markQueue = () => { const cur = state?.queueIndex; $("view-queue").querySelectorAll("[data-qi]").forEach((r) => { const i = +r.dataset.qi; r.classList.toggle("current", i === cur); r.classList.toggle("past", i < cur); }); };
+// #endregion
+
+// #region Lyrics
+let ly = null, lyFor = null, lyReq = 0, lyIdx = -2, lyUserScroll = 0;
+const lyScroll = $("lyScroll");
+const loadLyrics = async () => {
+	const t = state?.track;
+	$("lyBg").style.backgroundImage = t?.cover ? `url('${t.cover.replace("/160x160.", "/640x640.")}')` : "";
+	if (!t) { ly = null; lyFor = null; lyScroll.innerHTML = '<div class="empty">Nothing playing</div>'; return; }
+	if (lyFor === t.id) return;
+	lyFor = t.id; ly = null; lyIdx = -2; const my = ++lyReq;
+	lyScroll.classList.remove("rtl");
+	lyScroll.innerHTML = spinner;
+	const r = await cmd("lyrics", { id: t.id }).catch((e) => ({ error: e.message }));
+	if (my !== lyReq) return;
+	if (r.error) { lyFor = null; lyScroll.innerHTML = `<div class="empty">${esc(r.error)}</div>`; return; }
+	ly = r;
+	lyScroll.classList.toggle("rtl", !!r.rtl);
+	const note = r.provider ? `<div class="lyNote">Lyrics provided by ${esc(r.provider)}</div>` : "";
+	if (r.lines.length) {
+		lyScroll.innerHTML = r.lines.map((l, i) => `<button class="ly${l.text ? "" : " gap"}" data-ly="${i}">${l.text ? esc(l.text) : "♪"}</button>`).join("") + note;
+	} else if (r.plain) {
+		lyScroll.innerHTML = `<div class="lyPlain">${esc(r.plain)}</div><div class="lyNote">Not synced</div>` + note;
+	} else {
+		lyScroll.innerHTML = '<div class="empty">No lyrics for this track</div>';
+	}
+	lyScroll.scrollTop = 0; lyTick(true);
+};
+// Tap a line to jump there
+lyScroll.addEventListener("click", (e) => {
+	const b = e.target.closest("[data-ly]"); if (!b || !ly) return;
+	const t = ly.lines[+b.dataset.ly].t; vibrate();
+	if (state) { state.position = t; receivedAt = Date.now(); }
+	lyUserScroll = 0; $("lyResume").classList.add("hidden");
+	run("seek", { seconds: t }); lyTick(true);
+});
+// Manual scrolling pauses auto-follow for a few seconds
+["touchstart", "wheel"].forEach((ev) => lyScroll.addEventListener(ev, () => { lyUserScroll = Date.now(); }, { passive: true }));
+$("lyResume").onclick = () => { lyUserScroll = 0; $("lyResume").classList.add("hidden"); lyTick(true); };
+const lyTick = (force) => {
+	if (!ly?.lines.length) return;
+	const p = livePos() + 0.15; // small lead so the line lights up on the beat
+	let i = -1, lo = 0, hi = ly.lines.length - 1;
+	while (lo <= hi) { const m = (lo + hi) >> 1; if (ly.lines[m].t <= p) { i = m; lo = m + 1; } else hi = m - 1; }
+	const following = !lyUserScroll || Date.now() - lyUserScroll > 4000;
+	$("lyResume").classList.toggle("hidden", following);
+	if (i === lyIdx && !force) return;
+	lyIdx = i;
+	lyScroll.querySelectorAll(".ly").forEach((el, j) => { el.classList.toggle("now", j === i); el.classList.toggle("past", j < i); });
+	if (following) {
+		const el = lyScroll.querySelector(`[data-ly="${Math.max(0, i)}"]`);
+		if (el) lyScroll.scrollTo({ top: el.offsetTop - lyScroll.clientHeight * 0.38, behavior: force ? "auto" : "smooth" });
+	}
+};
+const lyLoop = () => { if (currentTab === "lyrics" && !document.hidden) lyTick(); requestAnimationFrame(lyLoop); };
+requestAnimationFrame(lyLoop);
 // #endregion
 
 // #region Search

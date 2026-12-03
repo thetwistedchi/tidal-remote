@@ -156,6 +156,67 @@ const syncVolumeSlider = (volume: number) => {
 		el.dispatchEvent(new Event("change", { bubbles: true }));
 	}
 };
+
+type FoundLyrics = { synced?: string | null; plain?: string | null; rtl?: boolean; provider?: string };
+const hasText = (l?: FoundLyrics | null): l is FoundLyrics => !!(l && (l.synced?.trim() || l.plain?.trim()));
+const fromTidal = (l: any): FoundLyrics | undefined =>
+	l ? { synced: l.subtitles, plain: l.lyrics, rtl: l.isRightToLeft, provider: l.lyricsProvider || undefined } : undefined;
+
+/** Lyrics the desktop app already loaded for its own lyrics view */
+const fromStore = (id: string): FoundLyrics | undefined => {
+	const all = (redux.store.getState().content as any)?.lyrics;
+	if (!all || typeof all !== "object") return;
+	const entry = all[id] ?? all[Number(id)] ?? (all instanceof Map ? all.get(id) ?? all.get(Number(id)) : undefined);
+	return fromTidal(entry?.item ?? entry);
+};
+
+/** LRCLIB: free community lyrics database, used when TIDAL has none */
+const fromLrclib = async (id: string): Promise<FoundLyrics | undefined> => {
+	const t = (redux.store.getState().content.mediaItems as Record<string, any>)[id]?.item ?? (await MediaItem.fromId(id as redux.ItemId).catch(() => undefined))?.tidalItem;
+	if (!t?.title) return;
+	const q = new URLSearchParams({ track_name: t.title, artist_name: t.artist?.name ?? t.artists?.[0]?.name ?? "" });
+	if (t.album?.title) q.set("album_name", t.album.title);
+	if (t.duration) q.set("duration", String(Math.round(t.duration)));
+	let res = await fetch(`https://lrclib.net/api/get?${q}`);
+	if (res.status === 404) {
+		q.delete("album_name");
+		q.delete("duration");
+		res = await fetch(`https://lrclib.net/api/search?${q}`);
+		const list: any[] = res.ok ? await res.json() : [];
+		const best = list.find((r) => r.syncedLyrics && (!t.duration || Math.abs(r.duration - t.duration) < 3)) ?? list.find((r) => r.syncedLyrics || r.plainLyrics);
+		return best ? { synced: best.syncedLyrics, plain: best.plainLyrics, provider: "LRCLIB" } : undefined;
+	}
+	if (!res.ok) return;
+	const r = await res.json();
+	return { synced: r.syncedLyrics, plain: r.plainLyrics, provider: "LRCLIB" };
+};
+
+const lyricsCache = new Map<string, FoundLyrics | null>();
+const findLyrics = async (id: string): Promise<FoundLyrics | null> => {
+	if (lyricsCache.has(id)) return lyricsCache.get(id)!;
+	const sources: [string, () => Promise<FoundLyrics | undefined> | FoundLyrics | undefined][] = [
+		["store", () => fromStore(id)],
+		["TidalApi", async () => fromTidal(await TidalApi.lyrics(id as redux.ItemId))],
+		["v1", async () => fromTidal(await api(`tracks/${id}/lyrics`))],
+		["LRCLIB", () => fromLrclib(id)],
+	];
+	let best: FoundLyrics | null = null;
+	for (const [name, get] of sources) {
+		try {
+			const l = await get();
+			if (!hasText(l)) continue;
+			if (l.synced?.trim()) {
+				best = l;
+				break;
+			}
+			best ??= l; // keep plain text, but keep looking for a synced version
+		} catch (err) {
+			console.warn(`[TidalRemote] lyrics source ${name} failed`, err);
+		}
+	}
+	if (best) lyricsCache.set(id, best);
+	return best;
+};
 // #endregion
 
 // #region Commands
@@ -180,9 +241,9 @@ export const commands: Record<string, (args: any) => unknown> = {
 
 	// Lyrics
 	lyrics: async ({ id }: { id: string }) => {
-		const l = await TidalApi.lyrics(id as redux.ItemId).catch(() => undefined);
-		if (!l || (!l.subtitles && !l.lyrics)) return { id: String(id), lines: [], plain: null };
-		return { id: String(id), lines: parseLrc(l.subtitles), plain: l.lyrics || null, rtl: !!l.isRightToLeft, provider: l.lyricsProvider || undefined };
+		const found = await findLyrics(String(id));
+		if (!found) return { id: String(id), lines: [], plain: null };
+		return { id: String(id), lines: parseLrc(found.synced), plain: found.plain || null, rtl: !!found.rtl, provider: found.provider };
 	},
 
 	// Transport
